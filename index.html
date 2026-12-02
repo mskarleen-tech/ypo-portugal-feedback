@@ -131,6 +131,9 @@ textarea:focus,input:focus,select:focus,button:focus-visible{outline:2px solid v
 .host-n{margin:0;font:700 12px var(--body);letter-spacing:.1em;text-transform:uppercase;color:var(--azul)}
 .host-who h2{margin:2px 0 2px;font-size:clamp(22px,4vw,34px)}
 .host-who .panel-note{margin:0}
+.host-notes{margin-top:12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.host-notes .row{margin-bottom:6px}.host-notes .field-label{margin:0}
+.host-notes textarea{min-height:96px}
 .host-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:6px}
 .host-cols .entry.fresh{box-shadow:inset 3px 0 0 var(--yellow)}
 .host-cols .entry p{font-size:17px}
@@ -228,6 +231,10 @@ body.host-mode .logo{margin-bottom:12px}
         <p class="panel-note" id="host-ndnem"></p>
       </div>
       <button type="button" class="primary" id="host-next">Next presenter ›</button>
+    </div>
+    <div class="host-notes">
+      <div class="row"><label class="field-label" for="host-note">Facilitator notes</label><span class="hint" id="host-note-status" aria-live="polite"></span></div>
+      <textarea id="host-note" maxlength="5000" placeholder="Your own notes for this presenter: points to raise, follow-ups, who to connect them with…"></textarea>
     </div>
     <div class="summary" id="host-counts"></div>
     <div class="host-cols">
@@ -482,7 +489,7 @@ const store = {
   async start(onData){
     if (!window.claude || !window.claude.use){
       this.mode = "web";
-      const pull = async () => { try { const r = await fetch("/api/feedback", {cache:"no-store"}); if (r.ok) onData(await r.json()); } catch {} };
+      const pull = async () => { try { if (!$("view-host").hidden) await loadNotes(); const r = await fetch("/api/feedback", {cache:"no-store"}); if (r.ok) onData(await r.json()); } catch {} };
       await pull();
       let tick = 0;
       setInterval(() => { tick++; const every = !$("view-host").hidden ? 1 : !$("view-read").hidden ? 2 : 8; if (tick % every === 0) pull(); }, 8000);
@@ -516,6 +523,39 @@ function hostEntry(e){
     el("div", {class:"meta"}, el("span", {class:"tag k-" + kindOf(e.kind)}, icon(e.kind), kindLabel(e.kind)), el("span", {}, (e.name || "Anonymous") + " · " + fmt(e.at) + (fresh ? " · new" : ""))),
     el("p", {}, e.text));
 }
+// Facilitator notes: saved to /api/notes on the live site (kept on this device as a backup), one note per presenter.
+const hostNotes = { data: {}, loaded: false, timer: null, dirty: false, shownFor: null };
+function localNote(id, text){ try { if (text === undefined) return localStorage.getItem("host-note-" + id); localStorage.setItem("host-note-" + id, text); } catch {} return null; }
+async function loadNotes(){
+  if (store.mode !== "web") return;
+  try { const r = await fetch("/api/notes", {cache:"no-store"}); if (r.ok){ hostNotes.data = await r.json(); hostNotes.loaded = true; } } catch {}
+}
+function noteText(id){ return (hostNotes.data[id] && hostNotes.data[id].text) || localNote(id) || ""; }
+async function saveNote(id){
+  const text = $("host-note").value;
+  localNote(id, text);
+  hostNotes.dirty = false;
+  if (store.mode !== "web"){ $("host-note-status").textContent = "Saved on this device"; return; }
+  $("host-note-status").textContent = "Saving…";
+  try {
+    const r = await fetch("/api/notes", {method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify({network: id, text}), keepalive: true});
+    if (!r.ok) throw 0;
+    hostNotes.data[id] = await r.json();
+    if (hostNotes.shownFor === id) $("host-note-status").textContent = "Saved";
+  } catch { if (hostNotes.shownFor === id) $("host-note-status").textContent = "Saved on this device only. Check your connection."; }
+}
+function flushNote(){ if (hostNotes.dirty && hostNotes.shownFor){ clearTimeout(hostNotes.timer); saveNote(hostNotes.shownFor); } }
+$("host-note").addEventListener("input", () => {
+  const id = hostNotes.shownFor; if (!id) return;
+  hostNotes.dirty = true; $("host-note-status").textContent = "Typing…";
+  clearTimeout(hostNotes.timer); hostNotes.timer = setTimeout(() => saveNote(id), 800);
+});
+$("host-note").addEventListener("blur", flushNote);
+addEventListener("pagehide", flushNote);
+function showNote(id){
+  if (hostNotes.shownFor !== id){ flushNote(); hostNotes.shownFor = id; $("host-note").value = noteText(id); $("host-note-status").textContent = ""; return; }
+  if (!hostNotes.dirty && document.activeElement !== $("host-note")) $("host-note").value = noteText(id);
+}
 function renderHost(){
   const room = ROOMS[state.host - 1], nets = room.nets;
   const i = Math.min(hostIndex(), nets.length - 1);
@@ -526,6 +566,7 @@ function renderHost(){
   $("host-n").textContent = "Presenter " + (i + 1) + " of " + nets.length;
   $("host-name").textContent = name;
   $("host-ndnem").textContent = "ND " + nd + " · NEM " + nem;
+  showNote(id);
   $("host-prev").disabled = i === 0;
   $("host-next").disabled = i === nets.length - 1;
   const rows = state.entries.filter(e => e.network === id);
@@ -543,7 +584,7 @@ function renderHostView(){
   const box = $("host-rooms"); box.replaceChildren();
   ROOMS.forEach(r => box.append(el("button", {type:"button", onclick(){ showHost(r.n); }}, "Room " + r.n, el("span", {}, "Host: " + r.facil))));
 }
-function showHost(n){ state.host = n; showTab("host"); }
+function showHost(n){ state.host = n; showTab("host"); loadNotes().then(() => { if (state.host && !$("view-host").hidden) renderHost(); }); }
 $("host-switch").onclick = () => { state.host = null; showTab("host"); };
 $("host-prev").onclick = () => setHostIndex(Math.max(0, hostIndex() - 1));
 $("host-next").onclick = () => setHostIndex(hostIndex() + 1);
