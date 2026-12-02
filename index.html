@@ -131,9 +131,19 @@ textarea:focus,input:focus,select:focus,button:focus-visible{outline:2px solid v
 .host-n{margin:0;font:700 12px var(--body);letter-spacing:.1em;text-transform:uppercase;color:var(--azul)}
 .host-who h2{margin:2px 0 2px;font-size:clamp(22px,4vw,34px)}
 .host-who .panel-note{margin:0}
-.host-notes{margin-top:12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.host-pair{display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-top:12px;align-items:stretch}
+@media (max-width:820px){.host-pair{grid-template-columns:1fr}}
+.host-slide{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;min-width:0}
+.host-slide .row{margin-bottom:8px}.host-slide .field-label{margin:0}
+.slide-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.slide-view{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:zoom-in;overflow:hidden}
+.slide-view img{display:block;width:100%;height:auto}
+.slide-full{position:fixed;inset:0;z-index:50;background:rgba(4,30,65,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px}
+.slide-full[hidden]{display:none}
+.slide-full img{max-width:100%;max-height:calc(100vh - 90px);background:#fff;border-radius:6px}
+.host-notes{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
 .host-notes .row{margin-bottom:6px}.host-notes .field-label{margin:0}
-.host-notes textarea{min-height:96px}
+.host-notes textarea{min-height:96px;flex:1}
 .host-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:6px}
 .host-cols .entry.fresh{box-shadow:inset 3px 0 0 var(--yellow)}
 .host-cols .entry p{font-size:17px}
@@ -232,10 +242,18 @@ body.host-mode .logo{margin-bottom:12px}
       </div>
       <button type="button" class="primary" id="host-next">Next presenter ›</button>
     </div>
+    <div class="host-pair">
+    <figure class="host-slide">
+      <div class="row"><span class="field-label" id="slide-label">Presenter slide</span><span class="slide-tools"><span class="hint" id="slide-status" aria-live="polite"></span><button type="button" class="ghost" id="slide-up">Upload slide</button><button type="button" class="ghost" id="slide-reset" hidden>Use template</button></span></div>
+      <button type="button" class="slide-view" id="slide-view" aria-label="Show slide full screen"><img id="slide-img" alt="" src="assets/slide-template.jpg"></button>
+      <input type="file" id="slide-file" accept="image/*" hidden>
+    </figure>
     <div class="host-notes">
       <div class="row"><label class="field-label" for="host-note">Facilitator notes</label><span class="hint" id="host-note-status" aria-live="polite"></span></div>
       <textarea id="host-note" maxlength="5000" placeholder="Your own notes for this presenter: points to raise, follow-ups, who to connect them with…"></textarea>
     </div>
+    </div>
+    <div class="slide-full" id="slide-full" hidden><img id="slide-full-img" alt=""><button type="button" class="primary" id="slide-close">Close</button></div>
     <div class="summary" id="host-counts"></div>
     <div class="host-cols">
       <section class="col"><h3>Questions for the Q&amp;A</h3><div id="host-q"></div></section>
@@ -556,6 +574,65 @@ function showNote(id){
   if (hostNotes.shownFor !== id){ flushNote(); hostNotes.shownFor = id; $("host-note").value = noteText(id); $("host-note-status").textContent = ""; return; }
   if (!hostNotes.dirty && document.activeElement !== $("host-note")) $("host-note").value = noteText(id);
 }
+// Presenter slides: the template shows until the organiser uploads that presenter's own slide.
+const slides = { cache: {}, shownFor: null };
+const TEMPLATE_SLIDE = "assets/slide-template.jpg";
+function paintSlide(id){
+  const rec = slides.cache[id];
+  const own = rec && rec.data;
+  $("slide-img").src = own ? rec.data : TEMPLATE_SLIDE;
+  $("slide-img").alt = own ? "Strategy slide for " + NETS[id].name : "Template strategy slide";
+  $("slide-label").textContent = own ? "Presenter slide" : "Presenter slide (template)";
+  $("slide-up").textContent = own ? "Replace slide" : "Upload slide";
+  $("slide-reset").hidden = !own;
+}
+async function showSlide(id){
+  if (slides.shownFor === id) return;
+  slides.shownFor = id; $("slide-status").textContent = "";
+  paintSlide(id);
+  if (store.mode !== "web") return;
+  try { const r = await fetch("/api/slides?network=" + id, {cache:"no-store"}); if (r.ok){ slides.cache[id] = await r.json(); if (slides.shownFor === id) paintSlide(id); } } catch {}
+}
+function shrinkImage(file){
+  return new Promise((ok, bad) => {
+    const img = new Image();
+    img.onload = () => {
+      let w = img.naturalWidth, h = img.naturalHeight, scale = Math.min(1, 1920 / w), q = 0.85, out;
+      for (let tries = 0; tries < 8; tries++){
+        const c = document.createElement("canvas"); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        out = c.toDataURL("image/jpeg", q);
+        if (out.length < 850000) break;
+        if (q > 0.6) q -= 0.1; else scale *= 0.8;
+      }
+      URL.revokeObjectURL(img.src); ok(out);
+    };
+    img.onerror = () => bad();
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function sendSlide(id, body){
+  if (store.mode !== "web") throw 0;
+  const r = await fetch("/api/slides", {method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify({network: id, ...body})});
+  if (!r.ok) throw 0;
+  return r.json();
+}
+$("slide-up").onclick = () => $("slide-file").click();
+$("slide-file").onchange = async () => {
+  const f = $("slide-file").files[0], id = slides.shownFor; $("slide-file").value = "";
+  if (!f || !id) return;
+  $("slide-status").textContent = "Uploading…";
+  try { const data = await shrinkImage(f); slides.cache[id] = await sendSlide(id, {data}); if (slides.shownFor === id){ paintSlide(id); $("slide-status").textContent = "Saved"; } }
+  catch { $("slide-status").textContent = "Couldn't upload. Use a JPG or PNG image and try again."; }
+};
+$("slide-reset").onclick = async () => {
+  const id = slides.shownFor; if (!id || !confirm("Remove this presenter's slide and show the template again?")) return;
+  try { await sendSlide(id, {remove: true}); slides.cache[id] = null; paintSlide(id); $("slide-status").textContent = ""; }
+  catch { $("slide-status").textContent = "Couldn't remove it. Try again."; }
+};
+$("slide-view").onclick = () => { $("slide-full-img").src = $("slide-img").src; $("slide-full-img").alt = $("slide-img").alt; $("slide-full").hidden = false; $("slide-close").focus(); };
+$("slide-close").onclick = () => { $("slide-full").hidden = true; };
+addEventListener("keydown", e => { if (e.key === "Escape") $("slide-full").hidden = true; });
 function renderHost(){
   const room = ROOMS[state.host - 1], nets = room.nets;
   const i = Math.min(hostIndex(), nets.length - 1);
@@ -567,6 +644,7 @@ function renderHost(){
   $("host-name").textContent = name;
   $("host-ndnem").textContent = "ND " + nd + " · NEM " + nem;
   showNote(id);
+  showSlide(id);
   $("host-prev").disabled = i === 0;
   $("host-next").disabled = i === nets.length - 1;
   const rows = state.entries.filter(e => e.network === id);
